@@ -2,6 +2,13 @@
 
 # AI DevOps Teammate
 
+![Sim](https://img.shields.io/badge/Sim-self--hosted-3B3B3B?labelColor=1A1A1A)
+![Ollama](https://img.shields.io/badge/Ollama-qwen3%3A4b-444444?logo=ollama&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-v1.33%2Fv1.34-326CE5?logo=kubernetes&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-23--tools-6E7681)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+
 A no-code agent built on **[Sim](https://github.com/simstudioai/sim)** that combines the three pillars of a useful ops assistant:
 
 - **Skills** — a `kubernetes-skill` scoped to Kubernetes v1.33/v1.34, Helm v3, Argo CD, NGINX Ingress, and Prometheus & Grafana, so advice stays version-appropriate
