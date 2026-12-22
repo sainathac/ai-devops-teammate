@@ -1,0 +1,201 @@
+services:
+  simstudio:
+    env_file:
+      - path: .env
+        required: false
+    # app, realtime and migrations share a database schema and must move together,
+    # so one variable drives all three. Set SIM_VERSION in .env to upgrade.
+    image: ghcr.io/simstudioai/simstudio:${SIM_VERSION:-latest}
+    restart: unless-stopped
+    # Set SIM_APP_PUBLISH=127.0.0.1:3000 in .env to expose the app only to a proxy on this host. Keep port 3000; sim-setup probes it.
+    ports:
+      - '${SIM_APP_PUBLISH:-3000}:3000'
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+    environment:
+      - NODE_ENV=production
+      # Anonymous telemetry to telemetry.simstudio.ai is off unless .env opts in
+      # with NEXT_TELEMETRY_DISABLED=0. The image itself does not set it.
+      - NEXT_TELEMETRY_DISABLED=${NEXT_TELEMETRY_DISABLED:-1}
+      - 'DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?is required. For a new install set it in .env to the output of: openssl rand -hex 24. An install created before it was required uses the password postgres - set POSTGRES_PASSWORD=postgres to keep its data.}@db:5432/${POSTGRES_DB:-simstudio}'
+      - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      # TRUSTED_ORIGINS: comma-separated public origins that auth and realtime trust in
+      # addition to NEXT_PUBLIC_APP_URL. Use when serving from multiple domains
+      # (apex + www, alias hostnames, reverse-proxy IPs). Empty by default.
+      - TRUSTED_ORIGINS=${TRUSTED_ORIGINS:-}
+      # AUTH_TRUSTED_PROXIES: comma-separated reverse-proxy IPs or CIDR ranges in
+      # front of the app (ingress, load balancer). Sim and Better Auth walk
+      # x-forwarded-for right to left, skip these hops, and use the first
+      # untrusted address as the client IP. Required to look through known
+      # intermediate proxies in a multi-hop chain. Empty by default.
+      - AUTH_TRUSTED_PROXIES=${AUTH_TRUSTED_PROXIES:-}
+      # Required. Compose aborts with this message rather than starting the app
+      # with an empty secret, which would silently corrupt stored credentials.
+      - 'BETTER_AUTH_SECRET=${BETTER_AUTH_SECRET:?is required. Create a .env file next to docker-compose.prod.yml and set it to the output of: openssl rand -hex 32}'
+      - 'ENCRYPTION_KEY=${ENCRYPTION_KEY:?is required. Set it in .env to the output of: openssl rand -hex 32. It cannot be changed later without losing stored credentials.}'
+      - 'INTERNAL_API_SECRET=${INTERNAL_API_SECRET:?is required. Set it in .env to the output of: openssl rand -hex 32}'
+      # Without it Sim API keys are stored in plain text. Keys stored before it was set keep working.
+      - 'API_ENCRYPTION_KEY=${API_ENCRYPTION_KEY:?is required. Set it in .env to the output of: openssl rand -hex 32. Keep it: changing it later breaks the API keys encrypted with it.}'
+      # Authenticates the cron service against the background job endpoints; without it no
+      # scheduled workflow, polling trigger, or connector sync runs.
+      - 'CRON_SECRET=${CRON_SECRET:?is required. Set it in .env to the output of: openssl rand -hex 32}'
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - COPILOT_API_KEY=${COPILOT_API_KEY:-}
+      - NEXT_PUBLIC_CHAT_DISABLED=${NEXT_PUBLIC_CHAT_DISABLED:-}
+      - SIM_AGENT_API_URL=${SIM_AGENT_API_URL:-}
+      - OLLAMA_URL=${OLLAMA_URL:-}
+      - SOCKET_SERVER_URL=${SOCKET_SERVER_URL:-http://realtime:3002}
+      # NEXT_PUBLIC_SOCKET_URL is read by the browser. Leave it unset for this
+      # stack: the client already falls back to localhost:3002 for a localhost
+      # page, and a proxied deployment needs the page-origin fallback that an
+      # explicit value would suppress. Set it only when realtime is on a
+      # different host:port (e.g. wss://socket.example.com).
+      - NEXT_PUBLIC_SOCKET_URL=${NEXT_PUBLIC_SOCKET_URL:-}
+      - ADMISSION_GATE_MAX_INFLIGHT=${ADMISSION_GATE_MAX_INFLIGHT:-500}
+    # Lets a workflow reach a service on the Docker host. Reaching it also
+    # requires naming it in EGRESS_ALLOWED_HOSTS; this only makes the name
+    # resolve, which it does not on Linux by default.
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    # Local file storage when no cloud storage is configured; kept on this host.
+    volumes:
+      - sim_uploads:/app/apps/sim/uploads
+    depends_on:
+      uploads-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+      realtime:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:3000/api/health']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  realtime:
+    env_file:
+      - path: .env
+        required: false
+    image: ghcr.io/simstudioai/realtime:${SIM_VERSION:-latest}
+    restart: unless-stopped
+    # SIM_REALTIME_PUBLISH works like SIM_APP_PUBLISH; keep port 3002.
+    ports:
+      - '${SIM_REALTIME_PUBLISH:-3002}:3002'
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    environment:
+      - NODE_ENV=production
+      - 'DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?is required. For a new install set it in .env to the output of: openssl rand -hex 24. An install created before it was required uses the password postgres - set POSTGRES_PASSWORD=postgres to keep its data.}@db:5432/${POSTGRES_DB:-simstudio}'
+      - NEXT_PUBLIC_APP_URL=${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      # Realtime images up to v0.9.77 refuse to start without it; newer ones read NEXT_PUBLIC_APP_URL.
+      - BETTER_AUTH_URL=${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      - 'BETTER_AUTH_SECRET=${BETTER_AUTH_SECRET:?is required and must match the value used by the simstudio service}'
+      - 'INTERNAL_API_SECRET=${INTERNAL_API_SECRET:?is required and must match the value used by the simstudio service}'
+      # Opens workflow secrets sealed at rest; must match the simstudio service's key.
+      - 'ENCRYPTION_KEY=${ENCRYPTION_KEY:?is required and must match the value used by the simstudio service}'
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:3002/health']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # Makes the uploads volume writable by the app's non-root user, for images that do not create the directory themselves.
+  uploads-init:
+    image: ghcr.io/simstudioai/simstudio:${SIM_VERSION:-latest}
+    user: '0:0'
+    entrypoint: ['chown', 'nextjs:nodejs', '/app/apps/sim/uploads']
+    volumes:
+      - sim_uploads:/app/apps/sim/uploads
+    restart: 'no'
+
+  migrations:
+    image: ghcr.io/simstudioai/migrations:${SIM_VERSION:-latest}
+    working_dir: /app/packages/db
+    environment:
+      - 'DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?is required. For a new install set it in .env to the output of: openssl rand -hex 24. An install created before it was required uses the password postgres - set POSTGRES_PASSWORD=postgres to keep its data.}@db:5432/${POSTGRES_DB:-simstudio}'
+      # Seals account tokens, id tokens, inbox and webhook secrets, MCP headers, and SSO OIDC
+      # configs stored before sealing was on; a no-op until ENCRYPTION_KEY is 64 hex characters.
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ['bun', 'run', 'db:migrate']
+    restart: 'no'
+
+  # Required: rate limiting, OTPs, pub/sub (live Chat task-status and table
+  # events), realtime coordination, and the shared caches all live here, and the
+  # app and realtime refuse to start without REDIS_URL. Set REDIS_URL in .env to
+  # use a managed Redis instead.
+  # Not published to the host: only the app and realtime containers need it, and
+  # binding 6379 would collide with a Redis already running locally.
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Runs the background jobs (the Helm chart runs the same image as its cron Deployment):
+  # scheduled workflows, polling triggers, connector syncs, the transactional
+  # outbox, subscription renewal, and data drains. Without it none of those run.
+  # Schedules live in docker/crontab.
+  cron:
+    # Same release as the app: its crontab calls that release's job endpoints.
+    image: ghcr.io/simstudioai/cron:${SIM_VERSION:-latest}
+    restart: on-failure
+    environment:
+      - SIM_URL=http://simstudio:3000
+      - 'CRON_SECRET=${CRON_SECRET:?is required and must match the value used by the simstudio service}'
+      - TZ=${TZ:-UTC}
+    depends_on:
+      simstudio:
+        condition: service_healthy
+
+  # Not published to the host: app, realtime and migrations reach it over the
+  # Compose network as db:5432. A host `ports:` mapping binds every interface and
+  # Docker's own iptables rules bypass host firewalls, so it would put the
+  # database on the network. For host access (psql, a desktop client), use
+  # `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"'`, or add an overlay
+  # that publishes '127.0.0.1:5432:5432' to COMPOSE_FILE in .env.
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      # Postgres applies this only when it creates the data volume; later
+      # changes are ignored. An install created before this was required got
+      # the password `postgres` — set exactly that to keep it working.
+      - 'POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?is required. For a new install set it in .env to the output of: openssl rand -hex 24. An install created before it was required uses the password postgres - set POSTGRES_PASSWORD=postgres to keep its data.}'
+      - POSTGRES_DB=${POSTGRES_DB:-simstudio}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER:-postgres}" -d "$${POSTGRES_DB:-simstudio}"']
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+  sim_uploads:

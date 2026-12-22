@@ -1,0 +1,17 @@
+# secrets — never commit
+.env
+*.env
+!.env.example
+
+# OS / tooling
+.DS_Store
+.playwright-mcp/
+*.log
+
+# node (if a frontend is added later)
+node_modules/
+dist/
+
+# runtime data
+sim/data/
+**/users.json
